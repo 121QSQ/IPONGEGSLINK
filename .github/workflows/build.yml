@@ -1,0 +1,77 @@
+name: Build PhoneStreamer IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+          xcodebuild -version
+          swift --version
+          xcodebuild -list -project PhoneStreamer.xcodeproj || true
+
+      - name: Patch target and privacy strings
+        run: |
+          set -e
+          PB=PhoneStreamer.xcodeproj/project.pbxproj
+          sed -i '' -E 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = 15.0;/g' "$PB"
+          sed -i '' 's/INFOPLIST_KEY_NSCameraUsageDescription = "";/INFOPLIST_KEY_NSCameraUsageDescription = "Camera access is needed for real-time visual-inertial SLAM.";/g' "$PB"
+          sed -i '' 's/INFOPLIST_KEY_NSMotionUsageDescription = "";/INFOPLIST_KEY_NSMotionUsageDescription = "Motion access is needed for IMU-based visual-inertial SLAM.";/g' "$PB"
+          sed -i '' 's/INFOPLIST_KEY_NSLocalNetworkUsageDescription = "";/INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Local network access is needed to stream frames and IMU to the computer.";/g' "$PB"
+          grep -E 'IPHONEOS_DEPLOYMENT_TARGET|INFOPLIST_KEY_NS' "$PB" | sort -u
+
+      - name: Build unsigned app (try iOS 15 / 16 / 17)
+        id: build
+        run: |
+          set +e
+          PB=PhoneStreamer.xcodeproj/project.pbxproj
+          OK=""
+          for T in 15.0 16.0 17.0; do
+            echo "================ TRY DEPLOY TARGET $T ================"
+            sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = $T;/g" "$PB"
+            rm -rf build
+            xcodebuild -project PhoneStreamer.xcodeproj -target PhoneStreamer \
+              -configuration Release -sdk iphoneos \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              ONLY_ACTIVE_ARCH=NO build 2>&1 | tee build.log | tail -50
+            RC=${PIPESTATUS[0]}
+            echo "xcodebuild rc=$RC for target $T"
+            if [ "$RC" = "0" ]; then OK="$T"; break; fi
+          done
+          echo "OK_TARGET=$OK"
+          echo "ok_target=$OK" >> "$GITHUB_OUTPUT"
+          if [ -z "$OK" ]; then echo "ALL_TARGETS_FAILED"; exit 1; fi
+
+      - name: Ad-hoc sign and package IPA
+        if: steps.build.outputs.ok_target != ''
+        run: |
+          set -e
+          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          echo "APP=$APP"
+          ls -la "$APP"
+          codesign --force --sign - --timestamp=none "$APP" || codesign --force --sign - "$APP"
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qr PhoneStreamer.ipa Payload
+          echo "Built for iOS target: ${{ steps.build.outputs.ok_target }}" > BUILD_INFO.txt
+          echo "Target: ${{ steps.build.outputs.ok_target }}" >> BUILD_INFO.txt
+          ls -lh PhoneStreamer.ipa
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PhoneStreamer-ipa
+          path: |
+            PhoneStreamer.ipa
+            BUILD_INFO.txt
+            build.log
+          retention-days: 30
