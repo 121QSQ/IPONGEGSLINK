@@ -38,11 +38,12 @@ jobs:
             echo "================ TRY DEPLOY TARGET $T ================"
             sed -i '' -E "s/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;/IPHONEOS_DEPLOYMENT_TARGET = $T;/g" "$PB"
             rm -rf build
+            mkdir -p build/Release-iphoneos
             xcodebuild -project PhoneStreamer.xcodeproj -target PhoneStreamer \
               -configuration Release -sdk iphoneos \
-              -derivedDataPath build \
+              CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
               CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-              ONLY_ACTIVE_ARCH=NO build 2>&1 | tee build.log | tail -50
+              ONLY_ACTIVE_ARCH=NO build 2>&1 | tee build.log | tail -60
             RC=${PIPESTATUS[0]}
             echo "xcodebuild rc=$RC for target $T"
             if [ "$RC" = "0" ]; then OK="$T"; break; fi
@@ -55,7 +56,12 @@ jobs:
         if: steps.build.outputs.ok_target != ''
         run: |
           set -e
-          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
+          APP="build/Release-iphoneos/PhoneStreamer.app"
+          if [ ! -d "$APP" ]; then
+            echo "Expected app not found, searching..."
+            find build -name "PhoneStreamer.app" -type d -print
+            APP=$(find build -name "PhoneStreamer.app" -type d | head -1)
+          fi
           echo "APP=$APP"
           ls -la "$APP"
           codesign --force --sign - --timestamp=none "$APP" || codesign --force --sign - "$APP"
